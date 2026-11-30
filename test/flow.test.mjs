@@ -50,6 +50,7 @@ test('Bet and Raise happen on chip placement; Call closes only betting round; wi
     const created = await request(origin, '/api/rooms', null, { name: 'A', initial: 100000 });
     const code = created.room.code;
     const joined = await request(origin, `/api/rooms/${code}/join`, null, { name: 'B' });
+    await request(origin, `/api/rooms/${code}/actions`, created.token, { id: 'start-table', type: 'start' });
     const a = created.token, b = joined.token;
     let seq = 0;
     const act = (token, type, value) => request(origin, `/api/rooms/${code}/actions`, token, { id: `test-action-${++seq}`, type, value });
@@ -107,6 +108,7 @@ test('All-in and tie split the net pot; a short All-in returns the uncalled exce
     const created = await request(origin, '/api/rooms', null, { name: 'A', initial: 100000 });
     const code = created.room.code;
     const joined = await request(origin, `/api/rooms/${code}/join`, null, { name: 'B' });
+    await request(origin, `/api/rooms/${code}/actions`, created.token, { id: 'start-table', type: 'start' });
     const a = created.token, b = joined.token;
     let seq = 0;
     const act = (token, type, value) => request(origin, `/api/rooms/${code}/actions`, token, { id: `allin-action-${++seq}`, type, value });
@@ -151,6 +153,7 @@ test('an odd chip after a tie goes to the alternating seat', async () => {
     const created = await request(origin, '/api/rooms', null, { name: 'A', initial: 2000 });
     const code = created.room.code;
     const joined = await request(origin, `/api/rooms/${code}/join`, null, { name: 'B' });
+    await request(origin, `/api/rooms/${code}/actions`, created.token, { id: 'start-table', type: 'start' });
     const a = created.token, b = joined.token;
     let seq = 0;
     const act = (token, type, value) => request(origin, `/api/rooms/${code}/actions`, token, { id: `tie-action-${++seq}`, type, value });
@@ -182,6 +185,7 @@ test('folding to an uncalled All-in returns it and can close a zero-pot hand', a
     const created = await request(origin, '/api/rooms', null, { name: 'A', initial: 1000 });
     const code = created.room.code;
     const joined = await request(origin, `/api/rooms/${code}/join`, null, { name: 'B' });
+    await request(origin, `/api/rooms/${code}/actions`, created.token, { id: 'start-table', type: 'start' });
     const a = created.token, b = joined.token;
     let seq = 0;
     const act = (token, type) => request(origin, `/api/rooms/${code}/actions`, token, { id: `fold-action-${++seq}`, type });
@@ -212,7 +216,7 @@ test('four players answer each raise and all confirm a two-player tie', async ()
     const code = created.room.code;
     const tokens = [created.token];
     for (const name of ['B', 'C', 'D']) tokens.push((await request(origin, `/api/rooms/${code}/join`, null, { name })).token);
-    await assert.rejects(request(origin, `/api/rooms/${code}/join`, null, { name: 'E' }), /ครบ/);
+    await request(origin, `/api/rooms/${code}/actions`, created.token, { id: 'start-table', type: 'start' });
     let seq = 0;
     const act = (seat, type, value, winners) => request(origin, `/api/rooms/${code}/actions`, tokens[seat], { id: `four-action-${++seq}`, type, value, winners });
     let result = await act(0, 'bet', 10000);
@@ -252,6 +256,7 @@ test('short all-in creates a main pot and a side pot with separate winners', asy
     const code = created.room.code;
     const tokens = [created.token];
     for (const name of ['B', 'C', 'D']) tokens.push((await request(origin, `/api/rooms/${code}/join`, null, { name })).token);
+    await request(origin, `/api/rooms/${code}/actions`, created.token, { id: 'start-table', type: 'start' });
     let seq = 0;
     const act = (seat, type, value, winners) => request(origin, `/api/rooms/${code}/actions`, tokens[seat], { id: `side-action-${++seq}`, type, value, winners });
     await act(0, 'bet', 1000);
@@ -287,6 +292,7 @@ test('a third player joins only between hands and receives the same starting sta
     const created = await request(origin, '/api/rooms', null, { name: 'A', initial: 10000 });
     const code = created.room.code;
     const joined = await request(origin, `/api/rooms/${code}/join`, null, { name: 'B' });
+    await request(origin, `/api/rooms/${code}/actions`, created.token, { id: 'start-table', type: 'start' });
     let seq = 0;
     const act = (token, type, value) => request(origin, `/api/rooms/${code}/actions`, token, { id: `join-action-${++seq}`, type, value });
     await act(created.token, 'bet', 1000);
@@ -315,6 +321,7 @@ test('Check waits for Next, passes the chance to Bet, and a full check cycle kee
     const code = created.room.code;
     const tokens = [created.token];
     for (const name of ['B', 'C']) tokens.push((await request(origin, `/api/rooms/${code}/join`, null, { name })).token);
+    await request(origin, `/api/rooms/${code}/actions`, created.token, { id: 'start-table', type: 'start' });
     let seq = 0;
     const act = (seat, type, value) => request(origin, `/api/rooms/${code}/actions`, tokens[seat], { id: `check-action-${++seq}`, type, value });
     let result = await act(0, 'check');
@@ -339,6 +346,41 @@ test('Check waits for Next, passes the chance to Bet, and a full check cycle kee
     assert.equal(result.room.pot, 3000);
     assert.equal(result.room.bettingRound, 3);
     assert.equal(result.room.turn, null);
+  } finally {
+    service.child.kill();
+    await new Promise(resolve => service.child.once('exit', resolve));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('lobby starts on host command and six seats can complete a hand', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'potmate-lobby-'));
+  const service = await start(await openPort(), dataDir);
+  try {
+    const { origin } = service;
+    const { room, token } = await request(origin, '/api/rooms', null, { name: 'Host', initial: 20000 });
+    const path = '/api/rooms/' + room.code;
+    const tokens = [token];
+    let seq = 0;
+    const act = (seat, type, value) => request(origin, path + '/actions', tokens[seat], { id: 'lobby-action-' + ++seq, type, value });
+    await assert.rejects(act(0, 'start'), /400/);
+    for (let seat = 1; seat < 6; seat++) {
+      const joined = await request(origin, path + '/join', null, { name: 'Player ' + seat });
+      assert.equal(joined.room.seat, seat);
+      assert.equal(joined.room.started, false);
+      tokens.push(joined.token);
+    }
+    await assert.rejects(act(1, 'start'), /400/);
+    await assert.rejects(act(0, 'bet', 1000), /400/);
+    assert.equal((await act(0, 'start')).room.started, true);
+    await act(0, 'bet', 1000);
+    for (let seat = 1; seat < 6; seat++) await act(seat, 'call');
+    assert.equal((await act(0, 'claim')).room.pot, 6000);
+    for (let seat = 1; seat < 5; seat++) assert.equal((await act(seat, 'confirm')).room.pot, 6000);
+    const result = await act(5, 'confirm');
+    assert.equal(result.room.pot, 0);
+    assert.equal(result.room.fees, 30);
+    assert.equal(result.room.players[0].balance, 24970);
   } finally {
     service.child.kill();
     await new Promise(resolve => service.child.once('exit', resolve));

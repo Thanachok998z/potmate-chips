@@ -45,11 +45,14 @@ function button(label, type, disabled = false, extraClass = '') {
   return el;
 }
 function drawPlayer(seat) {
-  const target = $(`player${seat}`);
-  target.replaceChildren();
+  const target = document.createElement('section');
+  target.id = `player${seat}`;
+  target.className = 'panel player';
   const p = room.players[seat];
   const isMe = seat === room.seat;
   target.classList.toggle('me', isMe);
+  target.classList.toggle('on-turn', (room.responder ?? room.turn) === seat);
+  (isMe && room.started ? $('mySeat') : $('seats')).append(target);
   const head = document.createElement('div'); head.className = 'player-head';
   const avatar = document.createElement('div'); avatar.className = 'avatar'; avatar.textContent = String(seat + 1);
   const info = document.createElement('div');
@@ -58,7 +61,7 @@ function drawPlayer(seat) {
   info.append(name, role); head.append(avatar, info); target.append(head);
   const balance = document.createElement('div'); balance.className = 'balance'; balance.textContent = p ? format(p.balance) : '—'; target.append(balance);
   const caption = document.createElement('div'); caption.className = 'caption'; caption.textContent = `ชิปคงเหลือ · รอบเบ็ตนี้วาง ${format(room.contributions[seat])}`; target.append(caption);
-  if (!isMe) return;
+  if (!isMe || !room.started) return;
   const tray = document.createElement('div'); tray.className = 'chips';
   DENOMS.forEach((value, index) => {
     const chip = document.createElement('button'); chip.type = 'button'; chip.className = `chip c${index}`; chip.textContent = short(value);
@@ -164,12 +167,49 @@ function render() {
   $('feePreview').textContent = `ค่าธรรมเนียมเมื่อจบตาเล่น ${format(Math.floor(room.pot * 0.005))}`;
   $('feesTotal').textContent = `ค่าธรรมเนียมสะสม ${format(room.fees)} ชิป`;
   $('turnStatus').textContent = playerCount() < 2 ? 'รอผู้เล่นคนที่ 2 เข้าห้อง' : room.pending ? `รอการยืนยันผล ${(room.pending.confirmed || []).length}/${playerCount()}` : room.waitingNext === room.seat ? 'คุณ Check แล้ว · กด Next เพื่อส่งตา' : room.waitingNext !== null ? `รอ ${room.players[room.waitingNext].name} กด Next` : room.responder === room.seat ? `ถึงตาคุณ · Call ${format(Math.min(maxBet() - room.contributions[room.seat], room.players[room.seat].balance))} หรือ Raise/หมอบ` : room.responder !== null ? `รอ ${room.players[room.responder].name} ตอบเบ็ต` : room.turn === room.seat ? 'ถึงตาคุณ · Bet หรือ Check' : room.turn !== null ? `รอ ${room.players[room.turn].name} Bet หรือ Check` : activeSeats().length === 1 ? 'เหลือผู้เล่นคนเดียว · เสนอผลเพื่อจบตาเล่น' : 'เปิด Bet หรือ Check ได้';
-  for (let seat = 0; seat < 4; seat++) drawPlayer(seat);
+  $('lobby').hidden = room.started;
+  $('gameTable').hidden = !room.started;
+  $('round').parentElement.hidden = !room.started;
+  $('playersTitle').textContent = `ผู้เล่นในห้อง · ${playerCount()} คน`;
+  $('lobbyStatus').textContent = playerCount() < 2 ? 'ส่งรหัสให้เพื่อนเข้าร่วมอย่างน้อย 1 คน' : room.seat === 0 ? 'พร้อมเริ่มได้เลย หรือรอเพื่อนเพิ่ม' : 'รอเจ้าของห้องกดเริ่มเกม';
+  $('startGame').hidden = room.seat !== 0;
+  $('startGame').disabled = playerCount() < 2 || busy || !!session?.pending;
+  $('mySeat').replaceChildren();
+  $('seats').replaceChildren();
+  room.players.forEach((player, seat) => { if (player) drawPlayer(seat); });
+  if (room.started && room.players.length === 1) $('playersTitle').parentElement.hidden = true;
+  else $('playersTitle').parentElement.hidden = false;
   drawDecision(); drawResultEditor(); drawHistory();
 }
 function setRoom(data) {
   if (data.room.revision <= lastRevision && room) return;
+  const previous = room;
   room = data.room; lastRevision = room.revision; render();
+  if (!previous || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (!previous.started && room.started) $('gameTable').animate([{ opacity: 0, transform: 'translateY(12px)' }, {}], 480);
+  if (previous.pot === room.pot) return;
+  const grew = room.pot > previous.pot;
+  const paid = room.hand > previous.hand;
+  $('potDrop').animate([{ transform: 'scale(1)' }, { transform: 'scale(1.045)', filter: 'brightness(1.22)' }, {}], 460);
+  if (!grew && !paid) return;
+  const event = room.history.find(item => ['bet', 'all_in', 'call'].includes(item.kind));
+  const pot = $('potDrop').getBoundingClientRect();
+  const recipients = grew ? [event?.actor] : room.players.flatMap((p, seat) => p.balance > (previous.players[seat]?.balance ?? 0) ? [seat] : []);
+  for (const seat of recipients.slice(0, 8)) {
+    const player = $(`player${seat}`)?.getBoundingClientRect();
+    if (!player) continue;
+    const x = player.left + player.width / 2 - (pot.left + pot.width / 2);
+    const y = player.top + player.height / 2 - (pot.top + pot.height / 2);
+    const chip = document.createElement('span');
+    const denomination = DENOMS.indexOf(event?.amount);
+    chip.className = `chip flying-chip c${denomination < 0 ? 3 : denomination}`;
+    chip.setAttribute('aria-hidden', 'true');
+    $('potDrop').append(chip);
+    const far = { transform: `translate(${x}px, ${y}px) rotate(-200deg) scale(.75)`, opacity: 0 };
+    const near = { transform: 'translate(0,0) rotate(0) scale(1)', opacity: 1 };
+    const flight = chip.animate(grew ? [far, near, { ...near, opacity: 0 }] : [near, far], { duration: 640, easing: 'ease-out' });
+    flight.finished.then(() => chip.remove(), () => chip.remove());
+  }
 }
 async function refresh() {
   if (!session) return;
@@ -235,6 +275,7 @@ $('joinForm').addEventListener('submit', event => {
   if (!/^[A-Z2-9]{8}$/.test(code)) return notify('รหัสห้องต้องมี 8 ตัว', true);
   enter(`/api/rooms/${code}/join`, { name: $('joinName').value.trim() });
 });
+$('startGame').addEventListener('click', () => action('start'));
 $('copy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(room.code); notify('คัดลอกรหัสห้องแล้ว'); }
   catch { notify(`รหัสห้อง: ${room.code}`); }

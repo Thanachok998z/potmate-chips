@@ -11,7 +11,7 @@ const PORT = Number(process.env.PORT || 3000);
 const DENOMINATIONS = new Set([1000, 5000, 10000, 50000, 100000, 500000, 1000000]);
 const START_MIN = 1000;
 const START_MAX = 1000000000;
-const MAX_PLAYERS = 4;
+
 const rooms = new Map();
 const requests = new Map();
 let mutationQueue = Promise.resolve();
@@ -31,7 +31,7 @@ function cleanName(value) {
 function money(value) { return Number.isSafeInteger(value) && value >= 0; }
 function publicRoom(room, seat) {
   return {
-    code: room.code, seat, initial: room.initial, pot: room.pot, fees: room.fees,
+    code: room.code, seat, started: room.started, initial: room.initial, pot: room.pot, fees: room.fees,
     hand: room.hand, bettingRound: room.bettingRound, contributions: room.contributions,
     responder: room.responder, aggressor: room.aggressor, turn: room.turn, waitingNext: room.waitingNext,
     checkedSeats: room.checkedSeats, folded: room.folded, foldedSeats: room.foldedSeats,
@@ -143,6 +143,14 @@ function checkConservation(room) {
 function applyAction(room, seat, action) {
   if (joined(room).length < 2) throw new Error('รอผู้เล่นอย่างน้อย 2 คนเข้าห้อง');
   if (room.pending && !['confirm', 'reject', 'cancel_claim'].includes(action.type)) throw new Error('รอการยืนยันผล');
+  if (action.type === 'start') {
+    if (seat !== 0 || room.started) throw new Error('เริ่มเกมไม่ได้');
+    room.started = true;
+    addHistory(room, 'start', seat, `เริ่มเล่น · ${room.players.length} คน`);
+    room.revision++;
+    return;
+  }
+  if (!room.started) throw new Error('รอเจ้าของห้องกดเริ่มเกม');
   if (action.type === 'check') {
     if (room.responder !== null || room.waitingNext !== null || (room.turn !== null && room.turn !== seat) || room.checkedSeats[seat] || !canAct(room, seat) || responders(room, seat).length === 0) throw new Error('ยังไม่ถึงตา Check');
     room.checkedSeats[seat] = true;
@@ -223,7 +231,9 @@ function applyAction(room, seat, action) {
       cumulative += layer.amount;
       const net = layer.amount - charge;
       for (const winner of group) shares[winner] += Math.floor(net / group.length);
-      const ordered = [...group].sort((a, b) => ((a - room.hand + 1 + room.players.length) % room.players.length) - ((b - room.hand + 1 + room.players.length) % room.players.length));
+      const firstSeat = (room.hand - 1) % room.players.length;
+      const distance = seat => (seat - firstSeat + room.players.length) % room.players.length;
+      const ordered = [...group].sort((a, b) => distance(a) - distance(b));
       for (let extra = 0; extra < net % group.length; extra++) shares[ordered[extra]]++;
     });
     room.pending = { outcome: tie ? 'tie' : 'win', claimant: seat, winners, pot: room.pot, fee: fee(room.pot), net: room.pot - fee(room.pot), shares, confirmed: [seat] };
@@ -295,11 +305,11 @@ async function route(request, response) {
       if (!money(initial) || initial < START_MIN || initial > START_MAX || initial % 1000 !== 0) throw new Error('ยอดเริ่มต้นต้องเป็นจำนวนเต็ม 1,000–1,000,000,000 และหารด้วย 1,000 ลงตัว');
       return send(response, 201, await transact(async () => {
         const code = roomCode(), token = secret();
-        const room = { code, initial, players: [{ name, token, balance: initial }, null, null, null], pot: 0, fees: 0,
-          hand: 1, bettingRound: 1, contributions: [0, 0, 0, 0], invested: [0, 0, 0, 0],
-          responder: null, pendingSeats: [], turn: null, waitingNext: null, checkedSeats: [false, false, false, false],
-          aggressor: null, folded: null, foldedSeats: [false, false, false, false],
-          allIn: [false, false, false, false], handStarted: false, pending: null, revision: 1, history: [], processed: [] };
+        const room = { code, initial, players: [{ name, token, balance: initial }], started: false, pot: 0, fees: 0,
+          hand: 1, bettingRound: 1, contributions: [0], invested: [0],
+          responder: null, pendingSeats: [], turn: null, waitingNext: null, checkedSeats: [false],
+          aggressor: null, folded: null, foldedSeats: [false],
+          allIn: [false], handStarted: false, pending: null, revision: 1, history: [], processed: [] };
         addHistory(room, 'create', 0, `${name} สร้างห้อง · เริ่มต้นคนละ ${initial.toLocaleString('en-US')} ชิป`);
         rooms.set(code, room);
         try { await save(); } catch (error) { rooms.delete(code); throw error; }
@@ -314,14 +324,19 @@ async function route(request, response) {
         const name = cleanName(body.name);
         return send(response, 201, await transact(async () => {
           const room = assertRoom(code);
-          const seat = room.players.findIndex(player => !player);
-          if (seat < 0) throw new Error('ห้องนี้มีผู้เล่นครบแล้ว');
+          const seat = room.players.length;
           if (room.handStarted || room.pot > 0 || room.pending) throw new Error('รอจบตาเล่นนี้ก่อนเข้าห้อง');
           const token = secret();
-          room.players[seat] = { name, token, balance: room.initial };
+          const snapshot = structuredClone(room);
+          room.players.push({ name, token, balance: room.initial });
+          room.contributions.push(0);
+          room.invested.push(0);
+          room.checkedSeats.push(false);
+          room.foldedSeats.push(false);
+          room.allIn.push(false);
           room.revision++;
           addHistory(room, 'join', seat, `${name} เข้าร่วมห้อง`);
-          try { await save(); } catch (error) { room.players[seat] = null; room.revision--; room.history.pop(); throw error; }
+          try { await save(); } catch (error) { rooms.set(code, snapshot); throw error; }
           return { token, room: publicRoom(room, seat) };
         }));
       }
@@ -358,21 +373,23 @@ async function route(request, response) {
 try {
   const data = JSON.parse(await readFile(DATA_FILE, 'utf8'));
   for (const room of data) {
-    room.players = [...room.players, ...Array(MAX_PLAYERS).fill(null)].slice(0, MAX_PLAYERS);
-    room.contributions = [...room.contributions, ...Array(MAX_PLAYERS).fill(0)].slice(0, MAX_PLAYERS);
-    room.invested = [...(room.invested ?? room.contributions), ...Array(MAX_PLAYERS).fill(0)].slice(0, MAX_PLAYERS);
-    room.allIn = [...(room.allIn ?? []), ...Array(MAX_PLAYERS).fill(false)].slice(0, MAX_PLAYERS);
-    room.foldedSeats = [...(room.foldedSeats ?? []), ...Array(MAX_PLAYERS).fill(false)].slice(0, MAX_PLAYERS);
+    while (room.players.length && !room.players.at(-1)) room.players.pop();
+    const fit = (values, fallback) => room.players.map((_, seat) => values?.[seat] ?? fallback);
+    room.started ??= true;
+    room.contributions = fit(room.contributions, 0);
+    room.invested = fit(room.invested ?? room.contributions, 0);
+    room.allIn = fit(room.allIn, false);
+    room.foldedSeats = fit(room.foldedSeats, false);
     if (room.folded !== null) room.foldedSeats[room.folded] = true;
     room.pendingSeats ??= room.responder === null ? [] : [room.responder];
     room.turn ??= null;
     room.waitingNext ??= null;
-    room.checkedSeats = [...(room.checkedSeats ?? []), ...Array(MAX_PLAYERS).fill(false)].slice(0, MAX_PLAYERS);
+    room.checkedSeats = fit(room.checkedSeats, false);
     room.handStarted ??= room.pot > 0 || room.folded !== null;
     if (room.pending) {
       room.pending.confirmed ??= [room.pending.claimant];
       room.pending.shares ??= room.players.map((_, seat) => seat === room.pending.claimant ? room.pending.net : 0);
-      room.pending.shares = [...room.pending.shares, ...Array(MAX_PLAYERS).fill(0)].slice(0, MAX_PLAYERS);
+      room.pending.shares = fit(room.pending.shares, 0);
     }
     rooms.set(room.code, room);
   }
