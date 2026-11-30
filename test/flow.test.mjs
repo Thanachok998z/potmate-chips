@@ -507,3 +507,14 @@ test('Holdem short all-ins keep side-pot eligibility and reject a raise with no 
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test('Kaeng five-person win and directed flow transfer conserve total points', async () => {
+  const { scoreChange } = await import('../public/kaeng-score.mjs');
+  const win = scoreChange(5, { type: 'win', receiver: 2 });
+  assert.deepEqual(win, [-1, -1, 4, -1, -1]);
+  const flow = scoreChange(5, { type: 'flow', receiver: 0, payer: 2, amount: 2 });
+  assert.deepEqual(flow, [2, 0, -2, 0, 0]);
+  assert.deepEqual(win.map((points, index) => points + flow[index]), [1, -1, 2, -1, -1]);
+  assert.throws(() => scoreChange(5, { type: 'flow', receiver: 2, payer: 2, amount: 1 }));
+  assert.throws(() => scoreChange(5, { type: 'flow', receiver: 0, payer: 2, amount: 0 }));
+});

@@ -1,0 +1,20 @@
+.kaeng { display: grid; gap: 16px; margin-top: 24px; }
+.kaeng h1, .kaeng h2 { margin: 0; }
+.kaeng h2 { font-size: 1.15rem; }
+.kaeng-intro { padding: clamp(22px,5vw,48px); background: radial-gradient(ellipse at top right,#504231,#253d37 60%,#18292d); }
+.kaeng-intro h1 { font-size: clamp(2rem,6vw,3.75rem); line-height: 1.15; color: var(--mint); }
+.kaeng-intro p { margin-bottom: 0; }
+.kaeng-head, .kaeng-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.kaeng-head { justify-content: space-between; }
+.kaeng-form { margin-top: 12px; align-items: flex-end; }
+.kaeng-form label { display: grid; gap: 4px; font-size: 13px; }
+.kaeng-form input, .kaeng-form select { min-height: 42px; font: inherit; color: inherit; background: #111b22; border: 1px solid #637370; border-radius: 8px; padding: 7px 10px; }
+#flowAmount { width: 110px; }
+.kaeng-scores { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,210px),1fr)); gap: 12px; }
+.kaeng-player { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 13px; border: 1px solid var(--line); background: #172329; border-radius: 12px; }
+.kaeng-player strong { flex-basis: 100%; overflow-wrap: anywhere; }
+.points { flex: 1; font-size: 28px; font-weight: 850; color: var(--mint); font-variant-numeric: tabular-nums; }
+.points.loss { color: #ffa58e; }
+#scoreNotice { color: var(--mint); }
+#scoreHistory { margin: 0; padding-inline-start: 22px; }
+#scoreHistory li + li { margin-top: 7px; }

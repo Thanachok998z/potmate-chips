@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111822">
+  <title>นับแต้มไพ่แคง | PotMate</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/kaeng.css">
+  <script type="module" src="/kaeng.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="top">
+      <div class="brand">POT<span>MATE</span></div>
+      <a href="/" class="button small ghost">โต๊ะโป๊กเกอร์</a>
+    </header>
+    <main class="kaeng">
+      <section class="panel kaeng-intro">
+        <h1>นับแต้มไพ่แคง</h1>
+        <p>คนชนะรับแต้มจากทุกคนในวง คนละ 1 แต้ม · คนไหลรับแต้มจากคนที่เลือก</p>
+      </section>
+      <section class="panel">
+        <div class="kaeng-head"><h2>ผู้เล่น</h2><button id="reset" class="button small danger" type="button" hidden>ล้างแต้ม</button></div>
+        <form id="addPlayer" class="kaeng-form">
+          <label>ชื่อผู้เล่น <input id="playerName" maxlength="24" required autocomplete="off"></label>
+          <button class="button" type="submit">เพิ่มผู้เล่น</button>
+        </form>
+        <p id="rosterNote" class="caption"></p>
+        <div id="scoreboard" class="kaeng-scores"></div>
+      </section>
+      <section id="flowBox" class="panel" hidden>
+        <h2>บันทึกไหล</h2>
+        <form id="flowForm" class="kaeng-form">
+          <label>คนไหล (รับแต้ม)<select id="receiver" required></select></label>
+          <label>คนโดนไหล (เสียแต้ม)<select id="payer" required></select></label>
+          <label>จำนวนแต้ม<input id="flowAmount" type="number" min="1" max="1000000" value="1" required></label>
+          <button class="button primary" type="submit">บันทึกไหล</button>
+        </form>
+      </section>
+      <section class="panel">
+        <div class="kaeng-head"><h2>ประวัติแต้ม</h2><button id="undo" class="button small ghost" type="button" disabled>ย้อนรายการล่าสุด</button></div>
+        <p id="scoreNotice" role="status"></p>
+        <ul id="scoreHistory"></ul>
+      </section>
+    </main>
+    <footer>บันทึกแต้มในเบราว์เซอร์เครื่องนี้</footer>
+  </div>
+</body>
+</html>

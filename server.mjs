@@ -306,7 +306,7 @@ function send(response, status, data) {
   response.end(JSON.stringify(data));
 }
 async function staticFile(response, path) {
-  const files = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
+  const files = { '/kaeng': ['kaeng.html', 'text/html; charset=utf-8'], '/kaeng.css': ['kaeng.css', 'text/css; charset=utf-8'], '/kaeng.js': ['kaeng.js', 'text/javascript; charset=utf-8'], '/kaeng-score.mjs': ['kaeng-score.mjs', 'text/javascript; charset=utf-8'], '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
   const file = files[path];
   if (!file) return send(response, 404, { error: 'ไม่พบหน้านี้' });
   const content = await readFile(join(ROOT, 'public', file[0]));
