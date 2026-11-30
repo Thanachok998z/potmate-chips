@@ -12,6 +12,9 @@ let resultSelection = [];
 let resultHand = null;
 const playerCount = () => room.players.filter(Boolean).length;
 const activeSeats = () => room.players.map((player, seat) => player && !room.foldedSeats[seat] ? seat : -1).filter(seat => seat >= 0);
+const streetNames = { between: 'พักระหว่างมือ', preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River', showdown: 'Showdown' };
+const streetGuides = { between: 'เปลี่ยนบลายด์หรือชวนเพื่อนเพิ่มได้ก่อนเริ่มมือ', preflop: 'แจกไพ่คนละ 2 ใบ แล้วเริ่มเดิมพัน', flop: 'เปิดไพ่กองกลาง 3 ใบ', turn: 'เปิดไพ่กองกลางใบที่ 4', river: 'เปิดไพ่กองกลางใบที่ 5', showdown: 'เปิดไพ่กองกลางให้ครบ 5 ใบ แล้วบันทึกผลของแต่ละกอง' };
+const canChooseResult = () => !room.poker || room.poker.street === 'showdown';
 const maxBet = () => Math.max(...room.contributions);
 const canBet = seat => playerCount() >= 2 && !room.pending && room.waitingNext === null && !room.foldedSeats[seat] && !room.allIn[seat] && room.players[seat].balance > 0 && (room.responder === seat || room.responder === null && (room.turn === null || room.turn === seat)) && room.players.some((player, other) => other !== seat && player && !room.foldedSeats[other] && !room.allIn[other] && player.balance > 0);
 
@@ -59,14 +62,28 @@ function drawPlayer(seat) {
   const name = document.createElement('div'); name.className = 'player-name'; name.textContent = p?.name || `รอผู้เล่น ${seat + 1}`;
   const role = document.createElement('div'); role.className = 'player-role'; role.textContent = p ? `${isMe ? 'คุณ' : `ผู้เล่น ${seat + 1}`}${room.foldedSeats[seat] ? ' · หมอบ' : room.allIn[seat] ? ' · ALL-IN' : p.balance === 0 ? ' · ชิปหมด' : ''}${room.responder === seat || room.turn === seat ? ' · ถึงตา' : ''}` : 'ยังไม่มีผู้เล่น';
   info.append(name, role); head.append(avatar, info); target.append(head);
+  if (room.poker && room.poker.street !== 'between') {
+    const badges = document.createElement('div'); badges.className = 'seat-badges';
+    for (const [position, label] of [['button', 'D'], ['smallSeat', 'SB'], ['bigSeat', 'BB']]) {
+      if (room.poker[position] !== seat) continue;
+      const badge = document.createElement('span'); badge.textContent = label; badges.append(badge);
+    }
+    head.append(badges);
+  }
   const balance = document.createElement('div'); balance.className = 'balance'; balance.textContent = p ? format(p.balance) : '—'; target.append(balance);
-  const caption = document.createElement('div'); caption.className = 'caption'; caption.textContent = `ชิปคงเหลือ · รอบเบ็ตนี้วาง ${format(room.contributions[seat])}`; target.append(caption);
+  const caption = document.createElement('div'); caption.className = 'caption'; caption.textContent = `ชิปคงเหลือ · ลงในรอบนี้ ${format(room.contributions[seat])}`; target.append(caption);
   if (!isMe || !room.started) return;
+  const poker = room.poker;
+  const options = poker?.options;
+  const locked = busy || !!session?.pending || !!room.pending;
+  const myTurn = room.turn === seat && poker?.street !== 'between' && poker?.street !== 'showdown';
+  const freeToAct = myTurn && room.waitingNext === null && !locked;
+  const legalChip = amount => amount <= p.balance && (amount === options.due || (amount === p.balance && amount < options.due) || (options.canRaise && amount > options.due && (amount + room.contributions[seat] >= options.minTotal || amount === p.balance)));
   const tray = document.createElement('div'); tray.className = 'chips';
   DENOMS.forEach((value, index) => {
     const chip = document.createElement('button'); chip.type = 'button'; chip.className = `chip c${index}`; chip.textContent = short(value);
     chip.setAttribute('aria-label', `วางชิป ${format(value)}`);
-    chip.disabled = !canBet(seat) || p.balance < value || busy || !!session?.pending;
+    chip.disabled = poker ? !freeToAct || !legalChip(value) : !canBet(seat) || p.balance < value || locked;
     chip.draggable = !chip.disabled;
     let dragging = false;
     chip.addEventListener('click', () => { if (!dragging) action('bet', value); });
@@ -81,17 +98,46 @@ function drawPlayer(seat) {
   });
   target.append(tray);
   const controls = document.createElement('div'); controls.className = 'player-buttons';
-  if (room.responder === seat && !room.pending) {
-    const due = maxBet() - room.contributions[seat];
-    controls.append(button(`${due > p.balance ? 'Call All-in' : 'Call'} ${format(Math.min(due, p.balance))}`, 'call', busy || !!session?.pending, 'primary'));
+  if (poker) {
+    if (myTurn) {
+      if (room.waitingNext === seat) controls.append(button('ส่งตา →', 'next', locked, 'primary'));
+      else {
+        if (options.due) controls.append(button(`ตาม ${format(Math.min(options.due, p.balance))}`, 'call', locked, 'primary'));
+        else controls.append(button('เช็ก', 'check', locked, 'primary'));
+        controls.append(button(`All-in ${format(p.balance)}`, 'all_in', locked || !legalChip(p.balance)));
+        controls.append(button('หมอบ', 'fold', locked, 'danger'));
+        if (options.canRaise && p.balance + room.contributions[seat] >= options.minTotal) {
+          const form = document.createElement('form'); form.className = 'wager';
+          const label = document.createElement('label'); label.textContent = 'ยอดรวมที่ต้องการลงในรอบนี้';
+          const input = document.createElement('input'); input.type = 'number'; input.required = true;
+          input.min = String(options.minTotal); input.max = String(room.contributions[seat] + p.balance);
+          input.placeholder = format(options.minTotal); input.disabled = locked;
+          const submit = document.createElement('button'); submit.textContent = options.currentBet ? 'เพิ่มเดิมพัน' : 'ลงเดิมพัน';
+          submit.className = 'button'; submit.disabled = locked;
+          label.append(input); form.append(label, submit);
+          form.addEventListener('submit', event => {
+            event.preventDefault();
+            action('bet', Number(input.value) - room.contributions[seat]);
+          });
+          target.append(form);
+        }
+      }
+    }
+  } else {
+    if (room.responder === seat && !room.pending) {
+      const due = maxBet() - room.contributions[seat];
+      controls.append(button(`${due > p.balance ? 'Call All-in' : 'Call'} ${format(Math.min(due, p.balance))}`, 'call', busy || !!session?.pending, 'primary'));
+    }
+    if (room.waitingNext === seat) controls.append(button('Next → ส่งตาให้คนถัดไป', 'next', busy || !!session?.pending, 'primary'));
+    else controls.append(button('Check', 'check', !canBet(seat) || room.responder !== null || room.checkedSeats[seat] || busy || !!session?.pending));
+    controls.append(button(`All-in ${format(p.balance)}`, 'all_in', !canBet(seat) || busy || !!session?.pending));
+    controls.append(button('หมอบ', 'fold', room.pot === 0 || room.foldedSeats[seat] || room.allIn[seat] || room.responder !== seat || !!room.pending || busy || !!session?.pending, 'danger'));
   }
-  if (room.waitingNext === seat) controls.append(button('Next → ส่งตาให้คนถัดไป', 'next', busy || !!session?.pending, 'primary'));
-  else controls.append(button('Check', 'check', !canBet(seat) || room.responder !== null || room.checkedSeats[seat] || busy || !!session?.pending));
-  controls.append(button(`All-in ${format(p.balance)}`, 'all_in', !canBet(seat) || busy || !!session?.pending));
-  controls.append(button('หมอบ', 'fold', room.pot === 0 || room.foldedSeats[seat] || room.allIn[seat] || room.responder !== seat || !!room.pending || busy || !!session?.pending, 'danger'));
-  const canClaim = playerCount() >= 2 && (room.pot > 0 || activeSeats().length === 1) && !room.foldedSeats[seat] && room.responder === null && room.turn === null && room.waitingNext === null && !room.pending && !busy && !session?.pending;
-  controls.append(button("I'm Win", 'open_win', !canClaim));
-  controls.append(button('ฉันเสมอ', 'open_tie', !canClaim || activeSeats().length < 2 || room.pot === 0));
+  const canClaim = canChooseResult() && playerCount() >= 2 && (room.pot > 0 || activeSeats().length === 1) && !room.foldedSeats[seat] && room.responder === null && room.turn === null && room.waitingNext === null && !room.pending && !busy && !session?.pending;
+  if (!poker || poker.street === 'showdown') {
+    controls.append(button('บันทึกผู้ชนะ', 'open_win', !canClaim, 'primary'));
+    controls.append(button('บันทึกผลเสมอ', 'open_tie', !canClaim || activeSeats().length < 2 || room.pot === 0));
+  }
   target.append(controls);
 }
 function drawDecision() {
@@ -109,7 +155,7 @@ function drawDecision() {
   target.append(title, copy, controls);
 }
 function openResult(mode) {
-  if (!room || room.pending || room.responder !== null || room.waitingNext !== null || room.turn !== null) return;
+  if (!room || !canChooseResult() || room.pending || room.responder !== null || room.waitingNext !== null || room.turn !== null) return;
   resultMode = mode; resultHand = room.hand;
   resultSelection = room.pots.map(pot => {
     const preferred = pot.eligible.includes(room.seat) ? room.seat : pot.eligible[0];
@@ -140,7 +186,7 @@ function drawResultEditor() {
     }
     target.append(box);
   }
-  if (!room.pots.length) { const empty = document.createElement('p'); empty.textContent = 'กองกลางไม่มีชิป สามารถจบตาเล่นได้'; target.append(empty); }
+  if (!room.pots.length) { const empty = document.createElement('p'); empty.textContent = 'กองกลางไม่มีชิป สามารถจบมือได้'; target.append(empty); }
   const controls = document.createElement('div'); controls.className = 'buttons';
   const submit = button('เสนอผลให้ทุกคนยืนยัน', 'submit_result', false, 'primary');
   controls.append(submit, button('ยกเลิก', 'cancel_result'));
@@ -152,7 +198,7 @@ function drawHistory() {
   for (const event of room.history) {
     const row = document.createElement('div'); row.className = 'entry';
     const main = document.createElement('div'); main.textContent = event.text;
-    const meta = document.createElement('small'); meta.textContent = `ตาเล่น ${event.hand} · รอบเบ็ต ${event.bettingRound} · pot หลังรายการ ${format(event.potAfter)}`;
+    const meta = document.createElement('small'); meta.textContent = `มือ ${event.hand} · รอบเดิมพัน ${event.bettingRound} · กองกลางหลังรายการ ${format(event.potAfter)}`;
     main.append(meta);
     const time = document.createElement('time'); time.dateTime = event.at; time.textContent = new Date(event.at).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' });
     row.append(main, time); target.append(row);
@@ -164,14 +210,37 @@ function render() {
   $('roomCode').textContent = room.code;
   $('round').textContent = `ตาเล่น ${room.hand} · รอบเบ็ต ${room.bettingRound}`;
   $('potAmount').textContent = format(room.pot);
-  $('feePreview').textContent = `ค่าธรรมเนียมเมื่อจบตาเล่น ${format(Math.floor(room.pot * 0.005))}`;
+  $('feePreview').textContent = `ค่าธรรมเนียมโต๊ะ 0.5% · ${format(Math.floor(room.pot * 0.005))}`;
   $('feesTotal').textContent = `ค่าธรรมเนียมสะสม ${format(room.fees)} ชิป`;
   $('turnStatus').textContent = playerCount() < 2 ? 'รอผู้เล่นคนที่ 2 เข้าห้อง' : room.pending ? `รอการยืนยันผล ${(room.pending.confirmed || []).length}/${playerCount()}` : room.waitingNext === room.seat ? 'คุณ Check แล้ว · กด Next เพื่อส่งตา' : room.waitingNext !== null ? `รอ ${room.players[room.waitingNext].name} กด Next` : room.responder === room.seat ? `ถึงตาคุณ · Call ${format(Math.min(maxBet() - room.contributions[room.seat], room.players[room.seat].balance))} หรือ Raise/หมอบ` : room.responder !== null ? `รอ ${room.players[room.responder].name} ตอบเบ็ต` : room.turn === room.seat ? 'ถึงตาคุณ · Bet หรือ Check' : room.turn !== null ? `รอ ${room.players[room.turn].name} Bet หรือ Check` : activeSeats().length === 1 ? 'เหลือผู้เล่นคนเดียว · เสนอผลเพื่อจบตาเล่น' : 'เปิด Bet หรือ Check ได้';
+  const poker = room.poker;
+  $('pokerTools').hidden = !poker;
+  if (poker) {
+    const between = poker.street === 'between';
+    $('blindLevel').textContent = `บลายด์ ${format(poker.sb)} / ${format(poker.bb)}`;
+    $('handGuide').textContent = streetGuides[poker.street];
+    $('round').textContent = `มือที่ ${room.hand} · ${streetNames[poker.street]}`;
+    if (!room.pending) {
+      $('turnStatus').textContent = room.turn === room.seat
+        ? room.waitingNext === room.seat ? 'เช็กแล้ว · กดส่งตา' : poker.options.due ? `ตาคุณ · ต้องตาม ${format(Math.min(poker.options.due, room.players[room.seat].balance))} ชิป` : 'ตาคุณ · เช็กหรือลงเดิมพัน'
+        : room.turn !== null ? `ตาของ ${room.players[room.turn].name}` : between ? 'รอเริ่มมือถัดไป' : 'ระบุผลจากไพ่บนโต๊ะ';
+    }
+    $('blindForm').hidden = !between || room.seat !== 0;
+    $('saveBlinds').disabled = busy || !!session?.pending;
+    $('dealHand').hidden = !between || !room.started || room.seat !== 0;
+    $('dealHand').disabled = busy || !!session?.pending || room.players.filter(player => player.balance > 0).length < 2;
+    const blindKey = `${room.code}/${poker.sb}/${poker.bb}`;
+    if ($('blindForm').dataset.level !== blindKey) {
+      $('blindForm').dataset.level = blindKey;
+      $('editSB').value = poker.sb;
+      $('editBB').value = poker.bb;
+    }
+  }
   $('lobby').hidden = room.started;
   $('gameTable').hidden = !room.started;
   $('round').parentElement.hidden = !room.started;
   $('playersTitle').textContent = `ผู้เล่นในห้อง · ${playerCount()} คน`;
-  $('lobbyStatus').textContent = playerCount() < 2 ? 'ส่งรหัสให้เพื่อนเข้าร่วมอย่างน้อย 1 คน' : room.seat === 0 ? 'พร้อมเริ่มได้เลย หรือรอเพื่อนเพิ่ม' : 'รอเจ้าของห้องกดเริ่มเกม';
+  $('lobbyStatus').textContent = playerCount() < 2 ? 'ส่งรหัสให้เพื่อนเข้าร่วมอย่างน้อย 1 คน' : room.seat === 0 ? 'พร้อมเริ่มได้เลย หรือชวนเพื่อนเพิ่ม' : 'รอเจ้าของห้องกดเริ่มเกม';
   $('startGame').hidden = room.seat !== 0;
   $('startGame').disabled = playerCount() < 2 || busy || !!session?.pending;
   $('mySeat').replaceChildren();
@@ -192,7 +261,7 @@ function setRoom(data) {
   const paid = room.hand > previous.hand;
   $('potDrop').animate([{ transform: 'scale(1)' }, { transform: 'scale(1.045)', filter: 'brightness(1.22)' }, {}], 460);
   if (!grew && !paid) return;
-  const event = room.history.find(item => ['bet', 'all_in', 'call'].includes(item.kind));
+  const event = room.history.find(item => ['bet', 'all_in', 'call', 'blind'].includes(item.kind));
   const pot = $('potDrop').getBoundingClientRect();
   const recipients = grew ? [event?.actor] : room.players.flatMap((p, seat) => p.balance > (previous.players[seat]?.balance ?? 0) ? [seat] : []);
   for (const seat of recipients.slice(0, 8)) {
@@ -249,7 +318,7 @@ function action(type, value) {
     value = undefined;
   }
   if (!session || busy || session.pending) return;
-  session.pending = { id: crypto.randomUUID(), type, value, ...(type === 'claim' || type === 'claim_tie' ? { winners: resultSelection.map(group => [...group]) } : {}) };
+  session.pending = { id: crypto.randomUUID(), type, value, ...(type === 'blinds' ? value : {}), ...(type === 'claim' || type === 'claim_tie' ? { winners: resultSelection.map(group => [...group]) } : {}) };
   resultMode = null;
   saveSession();
   transmitPending();
@@ -262,12 +331,12 @@ async function enter(path, body) {
     session = { code: data.room.code, token: data.token };
     saveSession(); setRoom(data); $('connection').textContent = 'เชื่อมต่อแล้ว';
   } catch (error) { notify(error.message, true); }
-  finally { busy = false; }
+  finally { busy = false; render(); }
 }
 $('createForm').addEventListener('submit', event => {
   event.preventDefault();
   const initial = Number($('initial').value);
-  enter('/api/rooms', { name: $('createName').value.trim(), initial });
+  enter('/api/rooms', { name: $('createName').value.trim(), initial, sb: Number($('createSB').value), bb: Number($('createBB').value) });
 });
 $('joinForm').addEventListener('submit', event => {
   event.preventDefault();
@@ -275,6 +344,11 @@ $('joinForm').addEventListener('submit', event => {
   if (!/^[A-Z2-9]{8}$/.test(code)) return notify('รหัสห้องต้องมี 8 ตัว', true);
   enter(`/api/rooms/${code}/join`, { name: $('joinName').value.trim() });
 });
+$('blindForm').addEventListener('submit', event => {
+  event.preventDefault();
+  action('blinds', { sb: Number($('editSB').value), bb: Number($('editBB').value) });
+});
+$('dealHand').addEventListener('click', () => action('deal'));
 $('startGame').addEventListener('click', () => action('start'));
 $('copy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(room.code); notify('คัดลอกรหัสห้องแล้ว'); }

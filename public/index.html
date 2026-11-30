@@ -3,23 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#09251f">
+  <meta name="theme-color" content="#111822">
   <title>PotMate | ตัวช่วยนับชิปโป๊กเกอร์</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
   <div class="shell">
-    <header class="top"><div><div class="brand">POT<span>MATE</span></div><div class="subtitle">โต๊ะชิปออนไลน์สำหรับเล่นกับเพื่อน</div></div><span class="tag">ชิปสมมติ</span></header>
+    <header class="top"><div><div class="brand">POT<span>MATE</span></div><div class="subtitle">ตัวนับชิป Texas Hold’em</div></div><span class="tag">ชิปสมมติ</span></header>
     <main>
       <div id="entry">
         <section class="hero">
-          <div class="hero-copy"><h1>เปิดโต๊ะ<br><em>รวมแก๊ง</em></h1><p>สร้างห้อง ส่งรหัสให้เพื่อน แล้วเริ่มนับชิปเมื่อทุกคนพร้อม</p><a class="button primary" href="#createName">สร้างห้อง <span aria-hidden="true">↘</span></a></div>
+          <div class="hero-copy"><h1>เปิดโต๊ะ<br><em>Hold’em</em></h1><p>ตั้งบลายด์ ชวนเพื่อนเข้าห้อง แล้วใช้ PotMate จัดลำดับตาและนับชิประหว่างเล่นไพ่จริง</p><a class="button primary" href="#createName">สร้างห้อง <span aria-hidden="true">↘</span></a></div>
           <div class="hero-art" aria-hidden="true"><span class="orbit orbit-one"></span><span class="orbit orbit-two"></span><span class="show-chip chip c2">10K</span><span class="show-chip chip c1">5K</span><span class="show-chip chip c4">100K</span><span class="spark">✦</span></div>
         </section>
         <section class="entry-grid">
-        <form id="createForm" class="panel"><h2>สร้างห้องใหม่</h2><p>กำหนดชิปเริ่มต้นต่อคน แล้วชวนเพื่อนเข้าห้อง</p><label for="createName">ชื่อของคุณ</label><input id="createName" maxlength="18" required placeholder="เช่น คุณ A" autocomplete="nickname"><label for="initial">ชิปเริ่มต้นต่อคน</label><input id="initial" type="number" min="1000" max="1000000000" step="1000" value="2000000" required><button class="button primary full" type="submit">สร้างห้อง</button></form>
-        <form id="joinForm" class="panel"><h2>มีรหัสห้องแล้ว?</h2><p>กรอกรหัส 8 ตัวจากผู้สร้างห้องเพื่อร่วมเล่นในอุปกรณ์ของคุณ</p><label for="joinName">ชื่อของคุณ</label><input id="joinName" maxlength="18" required placeholder="เช่น คุณ B" autocomplete="nickname"><label for="joinCode">รหัสห้อง</label><input id="joinCode" maxlength="8" required placeholder="XXXXXXXX" class="code-input" autocapitalize="characters"><button class="button secondary full" type="submit">เข้าร่วมห้อง</button></form>
+        <form id="createForm" class="panel"><h2>สร้างห้องใหม่</h2><p>ตั้งชิปเริ่มต้นและบลายด์ของโต๊ะ</p><label for="createName">ชื่อของคุณ</label><input id="createName" maxlength="18" required placeholder="เช่น คุณ A" autocomplete="nickname"><label for="initial">ชิปเริ่มต้นต่อคน</label><input id="initial" type="number" min="1000" max="1000000000" step="1000" value="2000000" required><div class="blind-fields"><div><label for="createSB">Small Blind</label><input id="createSB" type="number" min="1" value="500" required></div><div><label for="createBB">Big Blind</label><input id="createBB" type="number" min="2" value="1000" required></div></div><button class="button primary full" type="submit">สร้างห้อง</button></form>
+        <form id="joinForm" class="panel"><h2>เข้าร่วมโต๊ะ</h2><p>กรอกรหัส 8 ตัวจากผู้สร้างห้องเพื่อร่วมเล่นในอุปกรณ์ของคุณ</p><label for="joinName">ชื่อของคุณ</label><input id="joinName" maxlength="18" required placeholder="เช่น คุณ B" autocomplete="nickname"><label for="joinCode">รหัสห้อง</label><input id="joinCode" maxlength="8" required placeholder="XXXXXXXX" class="code-input" autocapitalize="characters"><button class="button secondary full" type="submit">เข้าร่วมห้อง</button></form>
       </section>
       </div>
       <section id="room" hidden>
@@ -29,13 +29,22 @@
           <h1>ล็อบบี้</h1><p id="lobbyStatus" aria-live="polite"></p>
           <button id="startGame" class="button primary" type="button">เริ่มเกม →</button>
         </section>
+        <section id="pokerTools" class="panel table-tools" hidden>
+          <div><strong id="blindLevel"></strong><p id="handGuide"></p></div>
+          <form id="blindForm" hidden>
+            <label>Small Blind <input id="editSB" type="number" min="1" required></label>
+            <label>Big Blind <input id="editBB" type="number" min="2" required></label>
+            <button id="saveBlinds" class="button" type="submit">บันทึกบลายด์</button>
+          </form>
+          <button id="dealHand" class="button primary" type="button" hidden>เริ่มมือถัดไป</button>
+        </section>
         <div id="gameTable" class="table-grid">
           <section class="panel center">
             <div id="potDrop" class="pot">
               <div class="pot-title">POT · กองกลาง</div>
               <div id="potAmount" class="pot-amount">0</div>
               <div id="feePreview" class="pot-fee"></div>
-              <div class="pot-hint">ลากหรือแตะชิปเพื่อ Bet</div>
+              <div class="pot-hint">ลากชิปมาที่กองกลาง หรือแตะเพื่อส่งเดิมพัน</div>
             </div>
           </section>
           <div id="mySeat"></div>
@@ -46,7 +55,7 @@
         </section>
         <section id="resultEditor" class="panel decision" hidden></section>
         <section id="decision" class="panel decision" hidden></section>
-        <section class="panel ledger"><div class="ledger-head"><h2>ประวัติธุรกรรม</h2><span id="feesTotal"></span></div><div id="history"></div></section>
+        <section class="panel ledger"><div class="ledger-head"><h2>บันทึกการเล่น</h2><span id="feesTotal"></span></div><div id="history"></div></section>
       </section>
       <div id="message" class="message" role="status" aria-live="polite"></div>
     </main>

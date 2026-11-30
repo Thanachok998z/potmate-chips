@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { bettingOptions, playHoldem, validateBlinds } from './holdem.mjs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
@@ -34,6 +35,7 @@ function publicRoom(room, seat) {
     code: room.code, seat, started: room.started, initial: room.initial, pot: room.pot, fees: room.fees,
     hand: room.hand, bettingRound: room.bettingRound, contributions: room.contributions,
     responder: room.responder, aggressor: room.aggressor, turn: room.turn, waitingNext: room.waitingNext,
+    poker: room.poker ? { ...room.poker, options: bettingOptions(room, seat) } : null,
     checkedSeats: room.checkedSeats, folded: room.folded, foldedSeats: room.foldedSeats,
     allIn: room.allIn, pots: pots(room),
     pending: room.pending, revision: room.revision,
@@ -58,24 +60,31 @@ function responders(room, seat) {
 function pots(room) {
   const levels = [...new Set(room.invested.filter(Boolean))].sort((a, b) => a - b);
   let previous = 0;
-  return levels.map(level => {
+  const layers = [];
+  for (const level of levels) {
     const contributors = joined(room).filter(seat => room.invested[seat] >= level);
     const pot = { amount: (level - previous) * contributors.length, eligible: contributors.filter(seat => !room.foldedSeats[seat]) };
     previous = level;
-    return pot;
-  });
+    const last = layers.at(-1);
+    const sameEligibility = last && pot.eligible.length === last.eligible.length &&
+      pot.eligible.every((seat, index) => seat === last.eligible[index]);
+    if (room.poker && last && (!pot.eligible.length || sameEligibility)) last.amount += pot.amount;
+    else layers.push(pot);
+  }
+  return layers;
 }
 function refundUncalled(room) {
-  const ranked = [...room.invested].sort((a, b) => b - a);
+  const amounts = room.poker ? room.contributions : room.invested;
+  const ranked = [...amounts].sort((a, b) => b - a);
   const unmatched = ranked[0] - (ranked[1] || 0);
   if (!unmatched) return;
-  const owner = room.invested.indexOf(ranked[0]);
+  const owner = amounts.indexOf(ranked[0]);
   room.players[owner].balance += unmatched;
   room.pot -= unmatched;
   room.invested[owner] -= unmatched;
   room.contributions[owner] = Math.max(0, room.contributions[owner] - unmatched);
   if (room.players[owner].balance > 0) room.allIn[owner] = false;
-  addHistory(room, 'refund', owner, `คืน Bet ที่ยังไม่มีการ Call ${unmatched.toLocaleString('en-US')} ชิป ให้ ${room.players[owner].name}`, { amount: unmatched });
+  addHistory(room, 'refund', owner, `คืนยอดเดิมพันที่ไม่มีคนตาม ${unmatched.toLocaleString('en-US')} ชิป ให้ ${room.players[owner].name}`, { amount: unmatched });
 }
 function closeBettingRound(room) {
   refundUncalled(room);
@@ -140,7 +149,41 @@ function checkConservation(room) {
   const total = seats.reduce((sum, seat) => sum + room.players[seat].balance, 0) + room.pot + room.fees;
   if (total !== room.initial * seats.length) throw new Error('ยอดชิปไม่สมดุล ระบบหยุดรายการนี้');
 }
+function settleHand(room, seat, shares, outcome) {
+  shares.forEach((amount, winner) => { if (amount) room.players[winner].balance += amount; });
+  const charge = fee(room.pot);
+  room.fees += charge;
+  room.pot = 0;
+  addHistory(room, outcome === 'tie' ? 'settle_tie' : 'settle', seat, `จบตาเล่น · แจกชิป ${shares.map((amount, winner) => amount ? `${room.players[winner].name} ${amount.toLocaleString('en-US')}` : '').filter(Boolean).join(' / ')} · ค่าธรรมเนียม ${charge.toLocaleString('en-US')}`, { shares, fee: charge });
+  room.hand++;
+  room.bettingRound = 1;
+  room.contributions = Array(room.players.length).fill(0);
+  room.invested = Array(room.players.length).fill(0);
+  room.pendingSeats = [];
+  room.turn = null;
+  room.waitingNext = null;
+  room.checkedSeats = Array(room.players.length).fill(false);
+  room.aggressor = null;
+  room.responder = null;
+  room.folded = null;
+  room.foldedSeats = Array(room.players.length).fill(false);
+  room.allIn = Array(room.players.length).fill(false);
+  room.handStarted = false;
+  room.pending = null;
+  if (room.poker) room.poker.street = 'between';
+}
 function applyAction(room, seat, action) {
+  const results = ['claim', 'claim_tie', 'confirm', 'reject', 'cancel_claim'];
+  if (room.poker && !results.includes(action.type)) {
+    playHoldem(room, seat, action,
+      (kind, actor, message, extra) => addHistory(room, kind, actor, message, extra),
+      () => refundUncalled(room),
+      (shares, winner) => settleHand(room, winner, shares.map(amount => amount ? amount - fee(room.pot) : 0), 'win'));
+    checkConservation(room);
+    room.revision++;
+    return;
+  }
+  if (room.poker && room.poker.street !== 'showdown') throw new Error('รอถึงรอบเปิดไพ่ก่อนบันทึกผล');
   if (joined(room).length < 2) throw new Error('รอผู้เล่นอย่างน้อย 2 คนเข้าห้อง');
   if (room.pending && !['confirm', 'reject', 'cancel_claim'].includes(action.type)) throw new Error('รอการยืนยันผล');
   if (action.type === 'start') {
@@ -231,7 +274,7 @@ function applyAction(room, seat, action) {
       cumulative += layer.amount;
       const net = layer.amount - charge;
       for (const winner of group) shares[winner] += Math.floor(net / group.length);
-      const firstSeat = (room.hand - 1) % room.players.length;
+      const firstSeat = room.poker ? (room.poker.button + 1) % room.players.length : (room.hand - 1) % room.players.length;
       const distance = seat => (seat - firstSeat + room.players.length) % room.players.length;
       const ordered = [...group].sort((a, b) => distance(a) - distance(b));
       for (let extra = 0; extra < net % group.length; extra++) shares[ordered[extra]]++;
@@ -251,27 +294,7 @@ function applyAction(room, seat, action) {
     room.pending.confirmed.push(seat);
     addHistory(room, 'confirm', seat, `${room.players[seat].name} ยืนยันผล (${room.pending.confirmed.length}/${joined(room).length})`);
     if (room.pending.confirmed.length === joined(room).length) {
-      const { shares, outcome } = room.pending;
-      shares.forEach((amount, winner) => { if (amount) room.players[winner].balance += amount; });
-      const charge = fee(room.pot);
-      room.fees += charge;
-      room.pot = 0;
-      addHistory(room, outcome === 'tie' ? 'settle_tie' : 'settle', seat, `จบตาเล่น · แจกชิป ${shares.map((amount, winner) => amount ? `${room.players[winner].name} ${amount.toLocaleString('en-US')}` : '').filter(Boolean).join(' / ')} · ค่าธรรมเนียม ${charge.toLocaleString('en-US')}`, { shares, fee: charge });
-      room.hand++;
-      room.bettingRound = 1;
-      room.contributions = Array(room.players.length).fill(0);
-      room.invested = Array(room.players.length).fill(0);
-      room.pendingSeats = [];
-      room.turn = null;
-      room.waitingNext = null;
-      room.checkedSeats = Array(room.players.length).fill(false);
-      room.aggressor = null;
-      room.responder = null;
-      room.folded = null;
-      room.foldedSeats = Array(room.players.length).fill(false);
-      room.allIn = Array(room.players.length).fill(false);
-      room.handStarted = false;
-      room.pending = null;
+      settleHand(room, seat, room.pending.shares, room.pending.outcome);
     }
   } else throw new Error('คำสั่งไม่ถูกต้อง');
   checkConservation(room);
@@ -303,12 +326,15 @@ async function route(request, response) {
       const name = cleanName(body.name);
       const initial = body.initial;
       if (!money(initial) || initial < START_MIN || initial > START_MAX || initial % 1000 !== 0) throw new Error('ยอดเริ่มต้นต้องเป็นจำนวนเต็ม 1,000–1,000,000,000 และหารด้วย 1,000 ลงตัว');
+      const hasBlinds = body.sb !== undefined || body.bb !== undefined;
+      if (hasBlinds) validateBlinds(body.sb, body.bb, initial);
       return send(response, 201, await transact(async () => {
         const code = roomCode(), token = secret();
         const room = { code, initial, players: [{ name, token, balance: initial }], started: false, pot: 0, fees: 0,
           hand: 1, bettingRound: 1, contributions: [0], invested: [0],
           responder: null, pendingSeats: [], turn: null, waitingNext: null, checkedSeats: [false],
           aggressor: null, folded: null, foldedSeats: [false],
+          poker: hasBlinds ? { sb: body.sb, bb: body.bb, street: 'between', button: null, smallSeat: null, bigSeat: null, currentBet: 0, lastRaise: body.bb, actedAt: [] } : null,
           allIn: [false], handStarted: false, pending: null, revision: 1, history: [], processed: [] };
         addHistory(room, 'create', 0, `${name} สร้างห้อง · เริ่มต้นคนละ ${initial.toLocaleString('en-US')} ชิป`);
         rooms.set(code, room);

@@ -387,3 +387,123 @@ test('lobby starts on host command and six seats can complete a hand', async () 
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test('Holdem posts blinds, enforces turn and raise size, and plays every street', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'potmate-holdem-'));
+  const service = await start(await openPort(), dataDir);
+  try {
+    const { origin } = service;
+    const created = await request(origin, '/api/rooms', null, { name: 'A', initial: 10000, sb: 100, bb: 200 });
+    const path = '/api/rooms/' + created.room.code;
+    const tokens = [created.token];
+    for (const name of ['B', 'C']) tokens.push((await request(origin, path + '/join', null, { name })).token);
+    let seq = 0;
+    const act = (seat, type, extra = {}) => request(origin, path + '/actions', tokens[seat], { id: 'holdem-' + ++seq, type, ...extra });
+    await assert.rejects(act(1, 'blinds', { sb: 200, bb: 400 }), /400/);
+    let { room } = await act(0, 'start');
+    assert.deepEqual([room.poker.button, room.poker.smallSeat, room.poker.bigSeat, room.turn, room.pot], [0, 1, 2, 0, 300]);
+    await assert.rejects(act(1, 'call'), /400/);
+    await assert.rejects(act(0, 'check'), /400/);
+    await assert.rejects(act(0, 'bet', { value: 399 }), /400/);
+    await assert.rejects(act(0, 'blinds', { sb: 200, bb: 400 }), /400/);
+    await act(0, 'call');
+    await act(1, 'call');
+    ({ room } = await act(2, 'check'));
+    assert.equal(room.poker.street, 'preflop');
+    ({ room } = await act(2, 'next'));
+    assert.deepEqual([room.poker.street, room.turn, room.pot], ['flop', 1, 600]);
+    for (const expected of ['turn', 'river', 'showdown']) {
+      for (const seat of [1, 2, 0]) {
+        await act(seat, 'check');
+        ({ room } = await act(seat, 'next'));
+      }
+      assert.equal(room.poker.street, expected);
+    }
+    await act(0, 'claim', { winners: [[0]] });
+    await act(1, 'confirm');
+    ({ room } = await act(2, 'confirm'));
+    assert.deepEqual([room.poker.street, room.pot, room.players[0].balance], ['between', 0, 10397]);
+    await act(0, 'blinds', { sb: 150, bb: 300 });
+    ({ room } = await act(0, 'deal'));
+    assert.deepEqual([room.poker.button, room.poker.smallSeat, room.poker.bigSeat, room.turn, room.pot], [1, 2, 0, 1, 450]);
+    await act(1, 'fold');
+    ({ room } = await act(2, 'fold'));
+    assert.deepEqual([room.poker.street, room.pot, room.hand], ['between', 0, 3]);
+  } finally {
+    service.child.kill();
+    await new Promise(resolve => service.child.once('exit', resolve));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('Holdem heads-up gives the button the small blind and reverses action on the flop', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'potmate-headsup-'));
+  const service = await start(await openPort(), dataDir);
+  try {
+    const created = await request(service.origin, '/api/rooms', null, { name: 'A', initial: 1000, sb: 50, bb: 100 });
+    const path = '/api/rooms/' + created.room.code;
+    const { token } = await request(service.origin, path + '/join', null, { name: 'B' });
+    let seq = 0;
+    const act = (seat, type) => request(service.origin, path + '/actions', seat ? token : created.token, { id: 'headsup-' + ++seq, type });
+    let { room } = await act(0, 'start');
+    assert.deepEqual([room.poker.button, room.poker.smallSeat, room.poker.bigSeat, room.turn], [0, 0, 1, 0]);
+    await act(0, 'call');
+    await act(1, 'check');
+    ({ room } = await act(1, 'next'));
+    assert.deepEqual([room.poker.street, room.turn], ['flop', 1]);
+    await act(1, 'all_in');
+    ({ room } = await act(0, 'call'));
+    assert.deepEqual([room.poker.street, room.turn, room.pot], ['showdown', null, 2000]);
+  } finally {
+    service.child.kill();
+    await new Promise(resolve => service.child.once('exit', resolve));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('Holdem short all-ins keep side-pot eligibility and reject a raise with no opponent able to respond', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'potmate-short-holdem-'));
+  const service = await start(await openPort(), dataDir);
+  try {
+    const { origin } = service;
+    const created = await request(origin, '/api/rooms', null, { name: 'A', initial: 1000, sb: 50, bb: 100 });
+    const path = '/api/rooms/' + created.room.code;
+    const tokens = [created.token];
+    for (const name of ['B', 'C']) tokens.push((await request(origin, path + '/join', null, { name })).token);
+    let seq = 0;
+    const act = (seat, type, extra = {}) => request(origin, path + '/actions', tokens[seat], { id: 'short-holdem-' + ++seq, type, ...extra });
+    await act(0, 'start');
+    await act(0, 'bet', { value: 300 });
+    await act(1, 'call');
+    await act(2, 'fold');
+    for (let street = 0; street < 3; street++) {
+      for (const seat of [1, 0]) {
+        await act(seat, 'check');
+        await act(seat, 'next');
+      }
+    }
+    await act(0, 'claim', { winners: [[0]] });
+    await act(1, 'confirm');
+    await act(2, 'confirm');
+    await act(0, 'deal');
+    await act(1, 'all_in');
+    await act(2, 'all_in');
+    await assert.rejects(act(0, 'all_in'), /400/);
+    const { room } = await act(0, 'call');
+    assert.equal(room.poker.street, 'showdown');
+    assert.deepEqual(room.pots, [
+      { amount: 2100, eligible: [0, 1, 2] },
+      { amount: 400, eligible: [0, 2] }
+    ]);
+    await assert.rejects(act(1, 'claim', { winners: [[1], [1]] }), /400/);
+    await act(1, 'claim', { winners: [[1], [2]] });
+    await act(0, 'confirm');
+    const ended = await act(2, 'confirm');
+    assert.equal(ended.room.poker.street, 'between');
+    assert.deepEqual(ended.room.players.map(player => player.balance), [497, 2090, 398]);
+  } finally {
+    service.child.kill();
+    await new Promise(resolve => service.child.once('exit', resolve));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
